@@ -44,6 +44,12 @@ A plain `opencode` TUI hosts its server inside a Bun worker; a long-lived `openc
 
 `OPENCODE_EVENT_UPSTREAM=http://127.0.0.1:8397` (armed in `~/.bashrc`) makes the TUI worker tap that serve's `/global/event` SSE stream and re-emit each event onto its own bus (`src/bus/upstream.ts`). Everything downstream (render, toasts, session list) works untouched; transport heartbeats are suppressed, payload ids deduped, reconnect backs off to 15s, and a dead upstream degrades to exactly the pre-tap behavior. Opt-in by env because pointing a worker's tap at its own server would echo events. (PRI-1199, 2026-10-31.)
 
+### slash commands are typable at launch
+
+Upstream builds the slash-command list lazily on the first `GET /command`, and the TUI only sends that request after its blocking bootstrap batch (providers, agents, config) settles. Building the list waits for every MCP server to connect and answer `listPrompts`, then scans skills, so `/` sat empty for ~3s every launch, and anything submitted as `/name` during that window went to the model as a plain prompt.
+
+Here `Command.init` joins the instance bootstrap and starts that work at t≈0, and the TUI fetches `/command` in its first batch, so the list is ready by the time the prompt is. `Command.init` deliberately forks instead of awaiting: bootstrap awaits every service `init()`, and a hung MCP server would otherwise stall the whole instance for up to its 30s connect timeout. Do not "fix" it to match `Format.init`. The shared layer `memoMap` means the warmed state is the same one the server reads, so MCP processes are not spawned twice. The tradeoff is that every instance bootstrap now spawns MCP servers, including CLI commands that never use them. (2026-11-15.)
+
 ### edit tool: `replaceAll` removed
 
 `replaceAll` caused file corruption often enough (especially with Dart) that it is gone: stripped from the JSON schema sent to the model, and a deprecation error if passed anyway. Batch edits route through `apply_patch` instead.
