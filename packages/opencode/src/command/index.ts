@@ -3,7 +3,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
 import { SessionID, MessageID } from "@/session/schema"
-import { Effect, Layer, Context, Schema } from "effect"
+import { Effect, Layer, Context, Schema, Scope } from "effect"
 import { Config } from "@/config/config"
 import { MCP } from "../mcp"
 import { Skill } from "../skill"
@@ -56,6 +56,8 @@ export const Default = {
 } as const
 
 export interface Interface {
+  /** starts building the command list in the background so the first `list()` finds it warm. */
+  readonly init: () => Effect.Effect<void>
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly list: () => Effect.Effect<Info[]>
 }
@@ -68,6 +70,7 @@ export const layer = Layer.effect(
     const config = yield* Config.Service
     const mcp = yield* MCP.Service
     const skill = yield* Skill.Service
+    const scope = yield* Scope.Scope
 
     const init = Effect.fn("Command.state")(function* (ctx: InstanceContext) {
       const cfg = yield* config.get()
@@ -158,6 +161,15 @@ export const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>((ctx) => init(ctx))
 
+    // NOTE: forked, not awaited: building the list waits on every MCP server connecting, and
+    // bootstrap awaits each init(), so blocking here would stall the whole instance on MCP.
+    const warm = Effect.fn("Command.init")(function* () {
+      yield* InstanceState.get(state).pipe(
+        Effect.catchCause(() => Effect.void),
+        Effect.forkIn(scope),
+      )
+    })
+
     const get = Effect.fn("Command.get")(function* (name: string) {
       const s = yield* InstanceState.get(state)
       return s.commands[name]
@@ -168,7 +180,7 @@ export const layer = Layer.effect(
       return Object.values(s.commands)
     })
 
-    return Service.of({ get, list })
+    return Service.of({ init: warm, get, list })
   }),
 )
 
