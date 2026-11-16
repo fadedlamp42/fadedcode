@@ -56,25 +56,31 @@ const isToolResultValue = (value: unknown): value is ToolResultValue =>
   (value.type === "text" || value.type === "json" || value.type === "error" || value.type === "content") &&
   "value" in value
 
+// NOTE: the schema is its own const so the `ToolResultValue` type alias derives from it rather
+// than from the Object.assign below, whose `make` annotation references that alias. deriving from
+// the assigned const is circular, and tsgo then resolves `value` to `unknown` depending on the
+// order it checks files in (seen from packages/opencode's typecheck, not packages/llm's own).
+const ToolResultValueSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("json"),
+    value: Schema.Unknown,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("text"),
+    value: Schema.Unknown,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("error"),
+    value: Schema.Unknown,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("content"),
+    value: Schema.Array(ToolResultContentPart),
+  }),
+]).annotate({ identifier: "LLM.ToolResult" })
+
 export const ToolResultValue = Object.assign(
-  Schema.Union([
-    Schema.Struct({
-      type: Schema.Literal("json"),
-      value: Schema.Unknown,
-    }),
-    Schema.Struct({
-      type: Schema.Literal("text"),
-      value: Schema.Unknown,
-    }),
-    Schema.Struct({
-      type: Schema.Literal("error"),
-      value: Schema.Unknown,
-    }),
-    Schema.Struct({
-      type: Schema.Literal("content"),
-      value: Schema.Array(ToolResultContentPart),
-    }),
-  ]).annotate({ identifier: "LLM.ToolResult" }),
+  ToolResultValueSchema,
   {
     is: isToolResultValue,
     make: (value: unknown, type: ToolResultValue["type"] = "json"): ToolResultValue => {
@@ -84,7 +90,7 @@ export const ToolResultValue = Object.assign(
     },
   },
 )
-export type ToolResultValue = Schema.Schema.Type<typeof ToolResultValue>
+export type ToolResultValue = Schema.Schema.Type<typeof ToolResultValueSchema>
 
 export const ToolCallPart = Object.assign(
   Schema.Struct({
