@@ -109,6 +109,56 @@ describe("AppFileSystem", () => {
         expect(result).toEqual(data)
       }),
     )
+
+    // mcp-auth.json was torn this way three times in Nov 2026: a trailing NUL
+    // and a missing brace. a bad file must be a typed failure callers can catch,
+    // not a defect that escapes Effect.catch.
+    it(
+      "fails readJson on invalid JSON with a catchable error",
+      Effect.gen(function* () {
+        const fs = yield* AppFileSystem.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const file = path.join(tmp, "torn.json")
+        yield* filesys.writeFileString(file, '{\n  "a": {}\n\u0000')
+
+        const result = yield* fs.readJson(file).pipe(Effect.catch(() => Effect.succeed("caught")))
+
+        expect(result).toBe("caught")
+      }),
+    )
+
+    it(
+      "writes atomically: concurrent writers always leave one whole document and no temp files",
+      Effect.gen(function* () {
+        const fs = yield* AppFileSystem.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const file = path.join(tmp, "contended.json")
+        const big = { payload: "x".repeat(200_000) }
+        const small = { payload: "y" }
+
+        yield* fs.writeJson(file, small, 0o600)
+        // readers racing writers must never see a half-written file
+        const torn = yield* Effect.forEach(
+          Array.from({ length: 120 }, (_, index) => index),
+          (index) =>
+            index % 3 === 2
+              ? fs.readJson(file).pipe(
+                  Effect.as(0),
+                  Effect.catch(() => Effect.succeed(1)),
+                )
+              : fs.writeJson(file, index % 3 === 0 ? big : small, 0o600).pipe(Effect.as(0)),
+          { concurrency: "unbounded" },
+        )
+        expect(torn.reduce((sum, value) => sum + value, 0)).toBe(0)
+
+        const result = (yield* fs.readJson(file)) as { payload: string }
+        expect([big.payload, small.payload]).toContain(result.payload)
+        expect(yield* filesys.readDirectory(tmp)).toEqual(["contended.json"])
+        expect(((yield* filesys.stat(file)).mode & 0o777)).toBe(0o600)
+      }),
+    )
   })
 
   describe("ensureDir", () => {

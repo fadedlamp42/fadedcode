@@ -3,6 +3,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Global } from "@opencode-ai/core/global"
 import { Effect, Layer, Context, Option, Schema } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import * as Log from "@opencode-ai/core/util/log"
 
 export const Tokens = Schema.Struct({
   accessToken: Schema.mutableKey(Schema.String),
@@ -33,6 +34,7 @@ const decodeAuthData = Schema.decodeUnknownOption(Schema.Record(Schema.String, E
 type AuthData = Record<string, Entry>
 
 const filepath = path.join(Global.Path.data, "mcp-auth.json")
+const log = Log.create({ service: "mcp-auth" })
 
 export interface Interface {
   readonly all: () => Effect.Effect<Record<string, Entry>>
@@ -59,10 +61,23 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* AppFileSystem.Service
 
+    // an unreadable file reads as empty so every remote server still connects,
+    // but it is moved aside first: the next save would otherwise overwrite
+    // every other server's tokens with nothing to recover them from
+    const setAsideUnreadable = Effect.fn("McpAuth.setAsideUnreadable")(function* (reason: unknown) {
+      if (!(yield* fs.existsSafe(filepath))) return
+      const preservedPath = `${filepath}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`
+      yield* fs.rename(filepath, preservedPath).pipe(Effect.ignore)
+      log.warn("mcp-auth.json was unreadable; moved aside, servers will need to re-authenticate", {
+        preservedPath,
+        reason: reason instanceof Error ? reason.message : String(reason),
+      })
+    })
+
     const all = Effect.fn("McpAuth.all")(function* () {
       return yield* fs.readJson(filepath).pipe(
         Effect.map((data): AuthData => Option.getOrElse(decodeAuthData(data), () => ({}) as AuthData) as AuthData),
-        Effect.catch(() => Effect.succeed({} as AuthData)),
+        Effect.catch((error) => setAsideUnreadable(error.cause ?? error).pipe(Effect.as({} as AuthData))),
       )
     })
 

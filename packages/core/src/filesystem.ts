@@ -82,15 +82,28 @@ export namespace AppFileSystem {
         })
       })
 
+      // invalid JSON is a typed failure, so callers' Effect.catch sees it; a bare
+      // JSON.parse throw here was a defect that escaped every catch
       const readJson = Effect.fn("FileSystem.readJson")(function* (path: string) {
         const text = yield* fs.readFileString(path)
-        return JSON.parse(text)
+        return yield* Effect.try({
+          try: () => JSON.parse(text) as unknown,
+          catch: (cause) => new FileSystemError({ method: "readJson", cause }),
+        })
       })
 
+      // write a sibling temp file, then rename over the target. rename is atomic
+      // on one filesystem, so readers and other processes only ever see a whole
+      // old or a whole new document. writing in place (truncate, then write)
+      // tore mcp-auth.json whenever two opencode processes saved at once.
       const writeJson = Effect.fn("FileSystem.writeJson")(function* (path: string, data: unknown, mode?: number) {
         const content = JSON.stringify(data, null, 2)
-        yield* fs.writeFileString(path, content)
-        if (mode) yield* fs.chmod(path, mode)
+        const temporaryPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`
+        yield* Effect.gen(function* () {
+          yield* fs.writeFileString(temporaryPath, content, mode ? { mode } : undefined)
+          if (mode) yield* fs.chmod(temporaryPath, mode)
+          yield* fs.rename(temporaryPath, path)
+        }).pipe(Effect.onError(() => fs.remove(temporaryPath).pipe(Effect.ignore)))
       })
 
       const ensureDir = Effect.fn("FileSystem.ensureDir")(function* (path: string) {
