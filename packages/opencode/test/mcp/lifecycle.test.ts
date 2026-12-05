@@ -341,6 +341,66 @@ it.instance(
 )
 
 // ========================================================================
+// Test: remote servers unreachable at boot keep retrying in the background
+// ========================================================================
+
+it.instance(
+  "a remote server that is down at boot connects once it comes up",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        // the boot-time connect happens lazily on first state access, so arm the failure before it
+        lastCreatedClientName = "late-remote"
+        getOrCreateClientState("late-remote").tools = [
+          { name: "late_tool", description: "late", inputSchema: { type: "object", properties: {} } },
+        ]
+        connectShouldFail = true
+        expect((yield* mcp.status())["late-remote"]?.status).toBe("failed")
+
+        connectShouldFail = false
+        yield* Effect.sleep("1600 millis")
+
+        expect((yield* mcp.status())["late-remote"]?.status).toBe("connected")
+        const tools = yield* mcp.tools()
+        expect(Object.keys(tools).some((k) => k.includes("late_tool"))).toBe(true)
+      }),
+    ),
+  {
+    config: {
+      mcp: {
+        "late-remote": { type: "remote", url: "http://late-remote.invalid/mcp", oauth: false },
+      },
+    },
+  },
+)
+
+it.instance(
+  "a manual disconnect stops the background retry of a failed remote",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "abandoned-remote"
+        getOrCreateClientState("abandoned-remote")
+        connectShouldFail = true
+        expect((yield* mcp.status())["abandoned-remote"]?.status).toBe("failed")
+
+        yield* mcp.disconnect("abandoned-remote")
+        connectShouldFail = false
+        yield* Effect.sleep("1600 millis")
+
+        expect((yield* mcp.status())["abandoned-remote"]?.status).toBe("disabled")
+      }),
+    ),
+  {
+    config: {
+      mcp: {
+        "abandoned-remote": { type: "remote", url: "http://abandoned-remote.invalid/mcp", oauth: false },
+      },
+    },
+  },
+)
+
+// ========================================================================
 // Test: add() closes existing client before replacing
 // ========================================================================
 

@@ -28,7 +28,7 @@ import { BusEvent } from "../bus/bus-event"
 import { Bus } from "@/bus"
 import { TuiEvent } from "@/cli/cmd/tui/event"
 import open from "open"
-import { Effect, Exit, Layer, Option, Context, Schema, Stream } from "effect"
+import { Effect, Exit, Layer, Option, Context, Schedule, Schema, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -37,6 +37,12 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 const log = Log.create({ service: "mcp" })
 
 const DEFAULT_TIMEOUT = 30_000
+
+// 1s, 2s, 4s ... doubling until it settles at one attempt every 5 minutes, forever
+const FAILED_REMOTE_RETRY_SCHEDULE = Schedule.exponential("1 second").pipe(
+  Schedule.either(Schedule.spaced("5 minutes")),
+  Schedule.jittered,
+)
 
 const TolerantListToolsResultSchema = ListToolsResultSchema.extend({
   tools: ToolSchema.omit({ outputSchema: true }).array(),
@@ -542,6 +548,53 @@ export const layer = Layer.effect(
       })
     }
 
+    /**
+     * a remote server that was unreachable at boot (the rack rebooting alongside the laptop) used to stay
+     * `failed` until the whole instance restarted. keep retrying it in the background until it connects.
+     * each attempt first checks that the status is still `failed`, so a manual connect, disconnect, or
+     * auth flow that has since taken the server over ends the loop instead of being clobbered by it.
+     */
+    const retryFailedRemote = Effect.fnUntraced(function* (
+      s: State,
+      key: string,
+      mcp: ConfigMCP.Info,
+      bridge: EffectBridge.Shape,
+    ) {
+      const isStillFailed = () => s.status[key]?.status === "failed"
+
+      const attempt = Effect.gen(function* () {
+        if (!isStillFailed()) return
+        const result = yield* create(key, mcp)
+        if (!result.mcpClient) return yield* Effect.fail(result.status)
+        if (!isStillFailed()) {
+          yield* Effect.tryPromise(() => result.mcpClient!.close()).pipe(Effect.ignore)
+          return
+        }
+        s.status[key] = { status: "connected" }
+        s.clients[key] = result.mcpClient
+        s.defs[key] = result.defs!
+        if (result.instructions) s.instructions[key] = result.instructions
+        watch(s, key, result.mcpClient, bridge, mcp.timeout)
+        log.info("remote mcp server connected after retry", { key })
+        yield* bus.publish(ToolsChanged, { server: key }).pipe(Effect.ignore)
+      })
+
+      yield* attempt.pipe(
+        Effect.tapError((status) =>
+          Effect.sync(() => {
+            if (!isStillFailed()) return
+            s.status[key] = status
+          }),
+        ),
+        // auth problems need a human, not another attempt
+        Effect.retry({
+          schedule: FAILED_REMOTE_RETRY_SCHEDULE,
+          while: (status) => status.status === "failed" && isStillFailed(),
+        }),
+        Effect.ignore,
+      )
+    })
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfg = yield* cfgSvc.get()
@@ -571,6 +624,10 @@ export const layer = Layer.effect(
               if (!result) return
 
               s.status[key] = result.status
+              // local failures are deterministic (a broken build, a bad command), so only remotes retry
+              if (result.status.status === "failed" && mcp.type === "remote") {
+                yield* Effect.forkScoped(retryFailedRemote(s, key, mcp, bridge))
+              }
               if (result.mcpClient) {
                 s.clients[key] = result.mcpClient
                 s.defs[key] = result.defs!
