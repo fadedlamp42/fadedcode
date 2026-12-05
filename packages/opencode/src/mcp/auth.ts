@@ -3,6 +3,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { Global } from "@opencode-ai/core/global"
 import { Effect, Layer, Context, Option, Schema } from "effect"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import * as Log from "@opencode-ai/core/util/log"
 
 export const Tokens = Schema.Struct({
   accessToken: Schema.mutableKey(Schema.String),
@@ -32,7 +33,18 @@ export type Entry = Schema.Schema.Type<typeof Entry>
 const decodeAuthData = Schema.decodeUnknownOption(Schema.Record(Schema.String, Entry))
 type AuthData = Record<string, Entry>
 
+// one file holds OAuth state for every remote MCP server, and the oauth
+// provider reads it before each connect and request, even for servers with no
+// entry. so a broken file used to fail every remote server at once (torn three
+// times in Nov 2026 by concurrent opencode processes: trailing NUL, missing
+// brace; seen as "JSON Parse error: Unrecognized token ' '" / "Expected '}'").
+// two guards now: AppFileSystem.writeJson replaces the file atomically, and
+// all() moves an unreadable file aside as mcp-auth.json.corrupt-<time> rather
+// than letting the next save overwrite it. recover tokens from that copy by hand.
+// still possible: two processes saving at once can each drop the other's update
+// (last rename wins); the file stays valid, a server may ask to re-authenticate.
 const filepath = path.join(Global.Path.data, "mcp-auth.json")
+const log = Log.create({ service: "mcp-auth" })
 
 export interface Interface {
   readonly all: () => Effect.Effect<Record<string, Entry>>
@@ -59,10 +71,23 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* AppFileSystem.Service
 
+    // an unreadable file reads as empty so every remote server still connects,
+    // but it is moved aside first: the next save would otherwise overwrite
+    // every other server's tokens with nothing to recover them from
+    const setAsideUnreadable = Effect.fn("McpAuth.setAsideUnreadable")(function* (reason: unknown) {
+      if (!(yield* fs.existsSafe(filepath))) return
+      const preservedPath = `${filepath}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`
+      yield* fs.rename(filepath, preservedPath).pipe(Effect.ignore)
+      log.warn("mcp-auth.json was unreadable; moved aside, servers will need to re-authenticate", {
+        preservedPath,
+        reason: reason instanceof Error ? reason.message : String(reason),
+      })
+    })
+
     const all = Effect.fn("McpAuth.all")(function* () {
       return yield* fs.readJson(filepath).pipe(
         Effect.map((data): AuthData => Option.getOrElse(decodeAuthData(data), () => ({}) as AuthData) as AuthData),
-        Effect.catch(() => Effect.succeed({} as AuthData)),
+        Effect.catch((error) => setAsideUnreadable(error.cause ?? error).pipe(Effect.as({} as AuthData))),
       )
     })
 

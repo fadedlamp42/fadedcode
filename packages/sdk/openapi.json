@@ -11291,7 +11291,34 @@
           },
           "data": {
             "type": "object",
-            "properties": {}
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["message"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "data"],
+        "additionalProperties": false
+      },
+      "MessageContentFilterError": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": ["MessageContentFilterError"]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["message"],
+            "additionalProperties": false
           }
         },
         "required": ["name", "data"],
@@ -11892,6 +11919,9 @@
               },
               {
                 "$ref": "#/components/schemas/MessageOutputLengthError"
+              },
+              {
+                "$ref": "#/components/schemas/MessageContentFilterError"
               },
               {
                 "$ref": "#/components/schemas/MessageAbortedError"
@@ -18645,6 +18675,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/MessageOutputLengthError"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MessageContentFilterError"
                   },
                   {
                     "$ref": "#/components/schemas/MessageAbortedError"

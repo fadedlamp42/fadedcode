@@ -216,7 +216,14 @@ export type UnknownError = {
 export type MessageOutputLengthError = {
   name: "MessageOutputLengthError"
   data: {
-    [key: string]: unknown
+    message: string
+  }
+}
+
+export type MessageContentFilterError = {
+  name: "MessageContentFilterError"
+  data: {
+    message: string
   }
 }
 
@@ -439,6 +446,7 @@ export type AssistantMessage = {
     | ProviderAuthError
     | UnknownError
     | MessageOutputLengthError
+    | MessageContentFilterError
     | MessageAbortedError
     | StructuredOutputError
     | ContextOverflowError
@@ -2632,6 +2640,7 @@ export type EventSessionError = {
       | ProviderAuthError
       | UnknownError
       | MessageOutputLengthError
+      | MessageContentFilterError
       | MessageAbortedError
       | StructuredOutputError
       | ContextOverflowError

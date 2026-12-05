@@ -59,6 +59,7 @@ describe("util.error", () => {
   })
 
   test("named errors without fields serialize data", () => {
-    expect(new MessageError.OutputLengthError({}).toObject()).toEqual({ name: "MessageOutputLengthError", data: {} })
+    const Fieldless = NamedError.create("FieldlessTestError", {})
+    expect(new Fieldless({}).toObject()).toEqual({ name: "FieldlessTestError", data: {} })
   })
 })

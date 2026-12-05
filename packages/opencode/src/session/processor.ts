@@ -576,6 +576,24 @@ export const layer = Layer.effect(
             ctx.assistantMessage.finish = value.reason
             ctx.assistantMessage.cost += usage.cost
             ctx.assistantMessage.tokens = usage.tokens
+            // Some finish reasons end the stream cleanly, with no thrown error, so the
+            // halt() path below never runs and the loop would otherwise go idle with no
+            // explanation for an empty or truncated turn. Surface them through the same
+            // assistant-error channel the TUI already renders. These are upstream stops,
+            // not dropped sockets, so they are deliberately not retried.
+            const surfaceStop = !ctx.assistantMessage.summary && !ctx.assistantMessage.error
+            if (surfaceStop && value.reason === "content-filter") {
+              ctx.assistantMessage.error = new MessageV2.ContentFilterError({
+                message:
+                  "The model stopped because a content filter was triggered. This is an upstream refusal, not a dropped connection, so it was not retried. Rephrase the request or switch models to continue.",
+              }).toObject()
+            }
+            if (surfaceStop && value.reason === "length") {
+              ctx.assistantMessage.error = new MessageV2.OutputLengthError({
+                message:
+                  "The model hit its maximum output length and the turn was cut off mid-response. This is an upstream stop, not a dropped connection, so it was not retried. Ask it to continue, or raise the output token limit.",
+              }).toObject()
+            }
             yield* session.updatePart({
               id: PartID.ascending(),
               reason: value.reason,
@@ -587,6 +605,12 @@ export const layer = Layer.effect(
               cost: usage.cost,
             })
             yield* session.updateMessage(ctx.assistantMessage)
+            if (surfaceStop && ctx.assistantMessage.error) {
+              yield* bus.publish(Session.Event.Error, {
+                sessionID: ctx.assistantMessage.sessionID,
+                error: ctx.assistantMessage.error,
+              })
+            }
             if (ctx.snapshot) {
               const patch = yield* snapshot.patch(ctx.snapshot)
               if (patch.files.length) {

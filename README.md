@@ -34,6 +34,10 @@ Here, **sessions start with zero MCP tools exposed**:
 
 Measured effect: first turn in a directory with 32 servers connected dropped from ~690k tokens to ~46k.
 
+### troubleshooting: every remote MCP server fails at once
+
+If system-mcp and the other remote (HTTP) servers all fail together, especially with `JSON Parse error: Unrecognized token ' '` or `Expected '}'`, look at `~/.local/share/opencode/mcp-auth.json`. Every remote server reads it for OAuth tokens. Writes are atomic since 2026-11-30 (`packages/core/src/filesystem.ts`), and an unreadable file is moved aside as `mcp-auth.json.corrupt-<time>` with a warning in the log (`packages/opencode/src/mcp/auth.ts`); its entries can be copied back by hand.
+
 ### MCP server profiles
 
 `experimental.mcpProfilesPath` points at a directory of per-server JSON profile files (the same flat or `mcpServers`-wrapped shapes other MCP clients use, so the files stay portable). `{env:VAR}` and `{file:...}` references are expanded, letting profiles avoid hardcoded paths and secrets. The `MCP_SERVERS` switchboard, not the profile, decides what is enabled, so adding a profile never changes what starts up.
