@@ -15,6 +15,7 @@ import {
 import { Config } from "@/config/config"
 import { ConfigMCP } from "../config/mcp"
 import { McpExposure } from "./exposure"
+import { McpSchema } from "./schema"
 import { McpSearch } from "./search"
 import * as Log from "@opencode-ai/core/util/log"
 import { NamedError } from "@opencode-ai/core/util/error"
@@ -168,15 +169,18 @@ function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?: number
   const inputSchema = mcpTool.inputSchema
 
   // Spread first, then override type to ensure it's always "object"
-  const schema: JSONSchema7 = {
+  const declared: JSONSchema7 = {
     ...(inputSchema as JSONSchema7),
     type: "object",
     properties: (inputSchema.properties ?? {}) as JSONSchema7["properties"],
     additionalProperties: false,
   }
+  // a top-level anyOf/oneOf/allOf fails the whole request on Anthropic, so it moves into the
+  // description, where the model still reads it (see mcp/schema.ts)
+  const { schema, description } = McpSchema.foldTopLevelCombinators(declared, mcpTool.description ?? "")
 
   return dynamicTool({
-    description: mcpTool.description ?? "",
+    description,
     inputSchema: jsonSchema(schema),
     execute: async (args: unknown) => {
       return client.callTool(
