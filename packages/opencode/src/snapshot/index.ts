@@ -390,6 +390,14 @@ export const layer: Layer.Layer<Service, never, AppFileSystem.Service | AppProce
                     log.info("file existed in snapshot but checkout failed, keeping", { file: op.file, hash: op.hash })
                     return
                   }
+                  // NOTE: only a snapshot that was READ and lacks the file proves it
+                  // was absent. a failed ls-tree means the snapshot itself is
+                  // unreadable (objects pruned, or the snapshot repository deleted),
+                  // and treating that as "absent" deleted real files on /undo
+                  if (tree.code !== 0) {
+                    log.warn("snapshot unreadable, keeping file", { file: op.file, hash: op.hash, stderr: tree.stderr })
+                    return
+                  }
                   log.info("file did not exist in snapshot, deleting", { file: op.file, hash: op.hash })
                   yield* remove(op.file)
                 })
