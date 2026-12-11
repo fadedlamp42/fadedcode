@@ -15,6 +15,8 @@ import z from "zod"
 //
 //   SKILLS_FIXTURE_MODE      ok (default) | tampered | no-extension
 //   SKILLS_FIXTURE_DIE_FILE  once this path exists, the next `skills/list` ends the process
+//   SKILLS_FIXTURE_EDIT_FILE once this path exists, references/notes.md has new text (listed and served),
+//                            as when a skill file is edited while a client stays connected
 //
 // tampered: SKILL.md is served with one character changed, so its size still matches the list
 // and only the digest can tell.
@@ -39,10 +41,17 @@ const files: Record<string, string> = {
   "skill://second/SKILL.md": "---\nname: second\ndescription: A second skill, on the second page.\n---\n\n# Second\n",
 }
 
+/** a file's text as it is right now */
+function current(uri: string) {
+  const edited = process.env.SKILLS_FIXTURE_EDIT_FILE && existsSync(process.env.SKILLS_FIXTURE_EDIT_FILE)
+  if (edited && uri === "skill://demo/references/notes.md") return "# Notes\n\nPing answers pong, and these notes were edited.\n"
+  return files[uri]
+}
+
 const listed = (uri: string) => ({
   uri,
-  digest: `sha256:${createHash("sha256").update(files[uri]).digest("hex")}`,
-  size: Buffer.byteLength(files[uri]),
+  digest: `sha256:${createHash("sha256").update(current(uri)).digest("hex")}`,
+  size: Buffer.byteLength(current(uri)),
 })
 
 const server = new Server({ name: "skills-fixture", version: "1.0.0" }, { capabilities: { tools: {}, resources: {} } })
@@ -53,7 +62,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [{ type: "text", text: "pong" }] }))
 
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-  const text = files[request.params.uri]
+  const text = current(request.params.uri)
   if (text === undefined) throw new Error(`no such resource: ${request.params.uri}`)
   const tampered = mode === "tampered" && request.params.uri === "skill://demo/SKILL.md"
   return {

@@ -186,6 +186,21 @@ describe("mcp skills", () => {
     ),
   )
 
+  it.live("a file the server edited after connecting loads as it is now, not refused against the old listing", () =>
+    provideTmpdirInstance(
+      (directory) =>
+        Effect.gen(function* () {
+          const mcp = yield* MCP.Service
+          expect((yield* mcp.readSkill("fixture:demo", "references/notes.md")).text).toContain("Ping answers pong ✓")
+
+          // the listing kept from connect time now names the old digest; a load asks for the list again
+          yield* Effect.promise(() => Bun.write(path.join(directory, "edited"), ""))
+          expect((yield* mcp.readSkill("fixture:demo", "references/notes.md")).text).toContain("these notes were edited")
+        }),
+      { config: () => fixture("ok", { SKILLS_FIXTURE_EDIT_FILE: "edited" }) },
+    ),
+  )
+
   it.live("a server that goes away fails the load with a reason, and its skills leave the list on disconnect", () =>
     provideTmpdirInstance(
       (directory) =>
