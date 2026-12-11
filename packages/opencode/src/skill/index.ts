@@ -9,6 +9,7 @@ import { Global } from "@opencode-ai/core/global"
 import { Permission } from "@/permission"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Config } from "@/config/config"
+import { MCP } from "@/mcp"
 import { ConfigMarkdown } from "@/config/markdown"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Glob } from "@opencode-ai/core/util/glob"
@@ -40,6 +41,13 @@ export const Info = Schema.Struct({
   content: Schema.String,
 })
 export type Info = Schema.Schema.Type<typeof Info>
+
+/**
+ * What a listing knows about a skill. A skill on disk is read whole when it is discovered (`Info`);
+ * a skill an MCP server offers is a name, a description and a `skill://` address until a session
+ * loads it, so it can be listed but has no `content` to give.
+ */
+export type Listed = Pick<Info, "name" | "description" | "location">
 
 const Issue = Schema.StructWithRest(
   Schema.Struct({
@@ -98,7 +106,8 @@ export interface Interface {
   readonly require: (name: string) => Effect.Effect<Info, NotFoundError>
   readonly all: () => Effect.Effect<Info[]>
   readonly dirs: () => Effect.Effect<string[]>
-  readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
+  /** every skill a session can load: the ones on disk, then the ones connected MCP servers offer. */
+  readonly available: (agent?: Agent.Info) => Effect.Effect<Listed[]>
 }
 
 const add = Effect.fnUntraced(function* (state: State, match: string, bus: Bus.Interface) {
@@ -252,6 +261,7 @@ export const layer = Layer.effect(
     const fsys = yield* AppFileSystem.Service
     const global = yield* Global.Service
     const flags = yield* RuntimeFlags.Service
+    const mcp = yield* MCP.Service
     const discovered = yield* InstanceState.make(
       Effect.fn("Skill.discovery")(function* (ctx) {
         return yield* discoverSkills(
@@ -305,7 +315,11 @@ export const layer = Layer.effect(
 
     const available = Effect.fn("Skill.available")(function* (agent?: Agent.Info) {
       const s = yield* InstanceState.get(state)
-      const list = Object.values(s.skills).toSorted((a, b) => a.name.localeCompare(b.name))
+      // a server's skill is named `<server>:<name>`, which no skill on disk can be, so the two never collide
+      const offered = (yield* mcp.skills()).map(
+        (skill): Listed => ({ name: skill.name, description: skill.description, location: skill.uri }),
+      )
+      const list = [...Object.values(s.skills), ...offered].toSorted((a, b) => a.name.localeCompare(b.name))
       if (!agent) return list
       return list.filter((skill) => Permission.evaluate("skill", skill.name, agent.permission).action !== "deny")
     })
@@ -321,9 +335,10 @@ export const defaultLayer = layer.pipe(
   Layer.provide(AppFileSystem.defaultLayer),
   Layer.provide(Global.layer),
   Layer.provide(RuntimeFlags.defaultLayer),
+  Layer.provide(MCP.defaultLayer),
 )
 
-export function fmt(list: Info[], opts: { verbose: boolean }) {
+export function fmt(list: Listed[], opts: { verbose: boolean }) {
   const described = list.filter((skill) => skill.description !== undefined)
   if (described.length === 0) return "No skills are currently available."
   if (opts.verbose) {
@@ -335,7 +350,8 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
           "  <skill>",
           `    <name>${skill.name}</name>`,
           `    <description>${skill.description}</description>`,
-          `    <location>${pathToFileURL(skill.location).href}</location>`,
+          // a server's skill is already an address (skill://...); a skill on disk is a path
+          `    <location>${/^[a-z][a-z0-9+.-]*:\/\//.test(skill.location) ? skill.location : pathToFileURL(skill.location).href}</location>`,
           "  </skill>",
         ]),
       "</available_skills>",

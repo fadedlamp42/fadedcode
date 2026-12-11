@@ -2332,7 +2332,7 @@ function Question(props: ToolProps<typeof QuestionTool>) {
 function Skill(props: ToolProps<typeof SkillTool>) {
   return (
     <InlineTool icon="→" pending="Loading skill..." complete={props.input.name} part={props.part}>
-      Skill "{props.input.name}"
+      Skill "{props.input.name}"{props.input.file ? ` ${props.input.file}` : ""}
     </InlineTool>
   )
 }

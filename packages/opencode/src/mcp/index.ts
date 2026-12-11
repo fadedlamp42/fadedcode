@@ -17,6 +17,7 @@ import { ConfigMCP } from "../config/mcp"
 import { McpExposure } from "./exposure"
 import { McpSchema } from "./schema"
 import { McpSearch } from "./search"
+import { McpSkills } from "./skills"
 import * as Log from "@opencode-ai/core/util/log"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
@@ -38,6 +39,8 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 const log = Log.create({ service: "mcp" })
 
 const DEFAULT_TIMEOUT = 30_000
+// asking a server for its skills must never be what makes it slow to connect
+const SKILLS_LIST_TIMEOUT = 5_000
 
 // 1s, 2s, 4s ... doubling until it settles at one attempt every 5 minutes, forever
 const FAILED_REMOTE_RETRY_SCHEDULE = Schedule.exponential("1 second").pipe(
@@ -128,6 +131,27 @@ const sanitize = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, "_")
 function instructionsOf(client: MCPClient) {
   if (typeof client.getInstructions !== "function") return undefined
   return client.getInstructions()
+}
+
+/**
+ * The skills a server offers (SEP-2640), or none. v1 of the SDK drops `capabilities.extensions`
+ * while parsing the handshake, so the server's declaration of the extension cannot be read; the
+ * question is put to every server that serves resources instead (a skill is read through
+ * `resources/read`), and "method not found" is the ordinary answer of a server without skills.
+ */
+function listSkills(key: string, client: MCPClient) {
+  // guarded like `instructionsOf`: mock clients and older SDKs may not implement the getter
+  if (typeof client.getServerCapabilities !== "function" || !client.getServerCapabilities()?.resources) {
+    return Effect.succeed<McpSkills.Info[]>([])
+  }
+  return Effect.tryPromise(() => McpSkills.list(key, client, SKILLS_LIST_TIMEOUT)).pipe(
+    Effect.tap((skills) =>
+      Effect.sync(() => {
+        if (skills.length > 0) log.info("server offers skills", { key, skills: skills.map((skill) => skill.name) })
+      }),
+    ),
+    Effect.catch(() => Effect.succeed<McpSkills.Info[]>([])),
+  )
 }
 
 function remoteURL(key: string, value: string) {
@@ -259,6 +283,8 @@ interface State {
   defs: Record<string, MCPToolDef[]>
   /** `initialize.instructions` per server, kept for the advertisement fallback chain. */
   instructions: Record<string, string>
+  /** the skills each server offered when it connected (or when one was last loaded). */
+  skills: Record<string, McpSkills.Info[]>
 }
 
 export interface Interface {
@@ -278,6 +304,17 @@ export interface Interface {
   readonly pins: () => Effect.Effect<ConfigMCP.Exposure>
   readonly prompts: () => Effect.Effect<Record<string, PromptInfo & { client: string }>>
   readonly resources: () => Effect.Effect<Record<string, ResourceInfo & { client: string }>>
+  /** every skill a connected server offers, listed whether or not the session exposes that server's tools. */
+  readonly skills: () => Effect.Effect<McpSkills.Info[]>
+  /**
+   * The text of a server's skill: its SKILL.md, or with `file` one of the files beside it. The
+   * server is asked for its list again first, so the text is held to the digest and size the
+   * server states now, and a text that does not match is refused.
+   */
+  readonly readSkill: (
+    name: string,
+    file?: string,
+  ) => Effect.Effect<{ skill: McpSkills.Info; uri: string; text: string }, McpSkills.ReadError>
   readonly add: (name: string, mcp: ConfigMCP.Info) => Effect.Effect<{ status: Record<string, Status> | Status }>
   readonly connect: (name: string) => Effect.Effect<void, NotFoundError>
   readonly disconnect: (name: string) => Effect.Effect<void, NotFoundError>
@@ -578,6 +615,7 @@ export const layer = Layer.effect(
         s.clients[key] = result.mcpClient
         s.defs[key] = result.defs!
         if (result.instructions) s.instructions[key] = result.instructions
+        s.skills[key] = yield* listSkills(key, result.mcpClient)
         watch(s, key, result.mcpClient, bridge, mcp.timeout)
         log.info("remote mcp server connected after retry", { key })
         yield* bus.publish(ToolsChanged, { server: key }).pipe(Effect.ignore)
@@ -608,6 +646,7 @@ export const layer = Layer.effect(
           clients: {},
           defs: {},
           instructions: {},
+          skills: {},
         }
 
         yield* Effect.forEach(
@@ -636,6 +675,7 @@ export const layer = Layer.effect(
                 s.clients[key] = result.mcpClient
                 s.defs[key] = result.defs!
                 if (result.instructions) s.instructions[key] = result.instructions
+                s.skills[key] = yield* listSkills(key, result.mcpClient)
                 watch(s, key, result.mcpClient, bridge, mcp.timeout)
                 // a catalogued server with neither an advertisement nor instructions is an opaque
                 // name in search; say so at startup instead of letting it quietly join the catalogue
@@ -685,6 +725,7 @@ export const layer = Layer.effect(
     function closeClient(s: State, name: string) {
       const client = s.clients[name]
       delete s.defs[name]
+      delete s.skills[name]
       if (!client) return Effect.void
       return Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
     }
@@ -703,6 +744,7 @@ export const layer = Layer.effect(
       s.defs[name] = listed
       const instructions = instructionsOf(client)
       if (instructions) s.instructions[name] = instructions
+      s.skills[name] = yield* listSkills(name, client)
       watch(s, name, client, bridge, timeout)
       return s.status[name]
     })
@@ -932,6 +974,66 @@ export const layer = Layer.effect(
       })
     })
 
+    const skills = Effect.fn("MCP.skills")(function* () {
+      const s = yield* InstanceState.get(state)
+      return Object.entries(s.skills)
+        .filter(([server]) => s.status[server]?.status === "connected")
+        .flatMap(([, offered]) => offered)
+    })
+
+    const readSkill = Effect.fn("MCP.readSkill")(function* (name: string, file?: string) {
+      const s = yield* InstanceState.get(state)
+      const known = Object.values(s.skills)
+        .flat()
+        .find((skill) => skill.name === name)
+      if (!known) return yield* new McpSkills.ReadError({ message: `no MCP server offers a skill named "${name}"` })
+      const client = s.clients[known.server]
+      if (!client || s.status[known.server]?.status !== "connected") {
+        return yield* new McpSkills.ReadError({
+          message: `the MCP server "${known.server}" that offers "${name}" is not connected`,
+        })
+      }
+
+      // the list kept from connect time may be older than the server's files (a stateless server
+      // restarts without the client noticing), so the text is held to what the server lists now
+      const offered = yield* Effect.tryPromise({
+        try: () => McpSkills.list(known.server, client, SKILLS_LIST_TIMEOUT),
+        catch: (error) =>
+          new McpSkills.ReadError({
+            message: `the MCP server "${known.server}" did not list its skills: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+      })
+      s.skills[known.server] = offered
+      const skill = offered.find((item) => item.name === name)
+      if (!skill) {
+        return yield* new McpSkills.ReadError({ message: `the MCP server "${known.server}" no longer offers "${name}"` })
+      }
+      const listed = McpSkills.file(skill, file)
+      if (!listed) {
+        return yield* new McpSkills.ReadError({
+          message: `the skill "${name}" has no file "${file}". its files: ${McpSkills.relativeFiles(skill).join(", ") || "none"}`,
+        })
+      }
+
+      const read = yield* Effect.tryPromise({
+        try: () => client.readResource({ uri: listed.uri }, { timeout: DEFAULT_TIMEOUT }),
+        catch: (error) =>
+          new McpSkills.ReadError({
+            message: `the MCP server "${known.server}" did not serve ${listed.uri}: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+      })
+      const content = read.contents.find((item) => item.uri === listed.uri) ?? read.contents[0]
+      if (!content || !("text" in content) || typeof content.text !== "string") {
+        return yield* new McpSkills.ReadError({ message: `${listed.uri} is not a text file, so it cannot be loaded` })
+      }
+      const mismatch = McpSkills.mismatch(listed, new TextEncoder().encode(content.text))
+      if (mismatch) {
+        log.error("refused a skill file that does not match its listing", { name, uri: listed.uri, mismatch })
+        return yield* new McpSkills.ReadError({ message: `refused to load ${listed.uri}: ${mismatch}` })
+      }
+      return { skill, uri: listed.uri, text: content.text }
+    })
+
     const getMcpConfig = Effect.fnUntraced(function* (mcpName: string) {
       const cfg = yield* cfgSvc.get()
       const mcpConfig = cfg.mcp?.[mcpName]
@@ -1120,6 +1222,8 @@ export const layer = Layer.effect(
       pins: pinsFn,
       prompts,
       resources,
+      skills,
+      readSkill,
       add,
       connect,
       disconnect,

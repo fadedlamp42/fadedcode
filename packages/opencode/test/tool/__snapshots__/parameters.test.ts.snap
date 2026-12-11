@@ -303,6 +303,10 @@ exports[`tool parameters JSON Schema (wire shape) skill 1`] = `
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "file": {
+      "description": "Only for a skill an MCP server offers (named "<server>:<skill>"): one of the files listed when the skill was loaded, e.g. "references/charts.md". Omit to load the skill itself.",
+      "type": "string",
+    },
     "name": {
       "description": "The name of the skill from available_skills",
       "type": "string",

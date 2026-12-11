@@ -5,6 +5,7 @@ import { Discovery } from "../../src/skill/discovery"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
 import { Bus } from "../../src/bus"
 import { Config } from "../../src/config/config"
+import { MCP } from "../../src/mcp"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { Global } from "@opencode-ai/core/global"
@@ -24,6 +25,7 @@ const itWithoutClaudeCodeSkills = testEffect(
       Layer.provide(Bus.layer),
       Layer.provide(AppFileSystem.defaultLayer),
       Layer.provide(Global.layer),
+      Layer.provide(MCP.defaultLayer),
       Layer.provide(RuntimeFlags.layer({ disableClaudeCodeSkills: true })),
     ),
     node,
@@ -37,6 +39,7 @@ const itWithoutExternalSkills = testEffect(
       Layer.provide(Bus.layer),
       Layer.provide(AppFileSystem.defaultLayer),
       Layer.provide(Global.layer),
+      Layer.provide(MCP.defaultLayer),
       Layer.provide(RuntimeFlags.layer({ disableExternalSkills: true })),
     ),
     node,
