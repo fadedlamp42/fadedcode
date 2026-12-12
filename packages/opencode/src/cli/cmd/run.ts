@@ -767,10 +767,21 @@ export const RunCommand = effectCmd({
 
         if (!args.interactive) {
           const events = await client.event.subscribe()
-          loop(client, events).catch((e) => {
+          // NOTE: the prompt request can resolve while this loop still has the
+          // reply's last events queued; returning then disposes the instance and
+          // drops them (upstream #26855, fixed by #31389). so a successful local
+          // request waits for the loop to see idle. a failed request returns at
+          // once, since it may never publish idle (#27371); attach mode keeps its
+          // old behavior because a remote stream can miss the idle event.
+          const completed = loop(client, events).catch((e) => {
             console.error(e)
-            process.exit(1)
+            process.exitCode = 1
           })
+          async function finish() {
+            if (args.attach) return
+            const error = await completed
+            if (error) process.exitCode = 1
+          }
 
           if (args.command) {
             const result = await client.session.command({
@@ -784,7 +795,9 @@ export const RunCommand = effectCmd({
             if (result.error) {
               if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
               process.exitCode = 1
+              return
             }
+            await finish()
             return
           }
 
@@ -799,7 +812,9 @@ export const RunCommand = effectCmd({
           if (result.error) {
             if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
             process.exitCode = 1
+            return
           }
+          await finish()
           return
         }
 
