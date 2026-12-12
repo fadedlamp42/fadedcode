@@ -29,20 +29,26 @@ export const SkillTool = Tool.define(
     const sessions = yield* Session.Service
 
     /**
-     * Loading a server's skill also exposes that server's tools, once: the skill is the manual for
-     * those tools, and a session that has to find and show the server itself has only been cost a
-     * step. A session that already decided about the server (shown, narrowed to a facet, hidden,
-     * or pinned by the switchboard) keeps its decision.
+     * Loading a server's skill also exposes that server's tools: the skill is the manual for those
+     * tools, and a session that has to find and show the server itself has only been cost a step.
+     *
+     * A server the session shows only PART of (a facet it showed by hand, or a facet pin) is
+     * widened to the whole server. The skill names tools across every facet, and a session that
+     * had shown one facet to write a report was left unable to call the gate the write tool told
+     * it to run (2026-12-11). Only a server the session HID stays hidden: that is the one choice
+     * a load must not undo, and the answer says how to undo it.
      */
     const exposeServer = Effect.fnUntraced(function* (server: string, sessionID: string) {
       const session = yield* sessions.get(SessionID.make(sessionID)).pipe(Effect.orDie)
       const exposure = { ...(session.mcpExposure ?? {}) }
-      if (McpExposure.effective(yield* mcp.pins(), exposure)[server] !== undefined) return false
+      const current = McpExposure.effective(yield* mcp.pins(), exposure)[server]
+      if (current === "all") return "already" as const
+      if (current === "none") return "hidden" as const
       yield* sessions.setMcpExposure({
         sessionID: SessionID.make(sessionID),
         mcpExposure: McpExposure.applyShow(exposure, [server]),
       })
-      return true
+      return current === undefined ? ("exposed" as const) : ("widened" as const)
     })
 
     const loadFromServer = Effect.fnUntraced(function* (
@@ -86,9 +92,13 @@ export const SkillTool = Tool.define(
                 "</skill_files>",
               ]
             : []),
-          ...(exposed
-            ? ["", `The tools of "${offered.server}" are now exposed for this session and arrive on your next step.`]
-            : []),
+          "",
+          {
+            exposed: `The tools of "${offered.server}" are now exposed for this session and arrive on your next step.`,
+            widened: `This session showed only part of "${offered.server}". All of its tools are now exposed and arrive on your next step.`,
+            already: `The tools of "${offered.server}" are already exposed for this session.`,
+            hidden: `This session has hidden "${offered.server}", so its tools stay hidden. To use them: mcp({ action: "show", targets: ["${offered.server}"] }).`,
+          }[exposed],
           "</skill_content>",
         ].join("\n"),
         metadata: { name: offered.name, dir: read.uri },

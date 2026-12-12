@@ -151,10 +151,25 @@ describe("mcp skills", () => {
           const notes = yield* tool.execute({ name: "fixture:demo", file: "references/notes.md" }, contextFor(session.id))
           expect(notes.output).toContain("Ping answers pong ✓")
 
-          // a session that then hides the server keeps its decision when the skill is loaded again
+          // loading it again changes nothing and says so
+          const twice = yield* tool.execute({ name: "fixture:demo" }, contextFor(session.id))
+          expect(twice.output).toContain('The tools of "fixture" are already exposed')
+          expect((yield* sessions.get(session.id)).mcpExposure).toEqual({ fixture: "all" })
+
+          // a session that showed only part of the server gets the rest: the skill names tools in
+          // every facet, and one facet shown by hand once left a session without the tool the
+          // skill told it to call next
+          yield* sessions.setMcpExposure({ sessionID: session.id, mcpExposure: { fixture: ["pi"], other: ["x"] } })
+          const widened = yield* tool.execute({ name: "fixture:demo" }, contextFor(session.id))
+          expect(widened.output).toContain('showed only part of "fixture". All of its tools are now exposed')
+          expect((yield* sessions.get(session.id)).mcpExposure).toEqual({ fixture: "all", other: ["x"] })
+
+          // a session that HID the server keeps that, and is told how to undo it
           yield* sessions.setMcpExposure({ sessionID: session.id, mcpExposure: { fixture: "none" } })
           const again = yield* tool.execute({ name: "fixture:demo" }, contextFor(session.id))
           expect(again.output).not.toContain("are now exposed")
+          expect(again.output).toContain('has hidden "fixture"')
+          expect(again.output).toContain('mcp({ action: "show", targets: ["fixture"] })')
           expect((yield* sessions.get(session.id)).mcpExposure).toEqual({ fixture: "none" })
 
           const missing = yield* tool
